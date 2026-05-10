@@ -1,0 +1,180 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // SAFE: avoid errors if user doc doesn't exist
+    function userDocPath() {
+      return /databases/$(database)/documents/users/$(request.auth.uid);
+    }
+
+    function hasUserDoc() {
+      return isSignedIn() && exists(userDocPath());
+    }
+
+    function me() {
+      return get(userDocPath());
+    }
+
+    // SAFE: role is null if user doc missing
+    function myRole() {
+      return hasUserDoc() ? me().data.role : null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && myRole() == 'Admin';
+    }
+
+    function isSeller() {
+      return isSignedIn() && (
+        myRole() == 'Seller' ||
+        request.auth.uid == 'gqRLyfGtGWTddo4PZWxuleXDTIt1'
+      );
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function orderBelongsToSignedInUser() {
+      return isSignedIn() &&
+        resource.data.userId == request.auth.uid;
+    }
+
+    function orderBelongsToSignedInSeller() {
+      return isSignedIn() && (
+        resource.data.sellerId == request.auth.uid ||
+        (
+          request.auth.token.email != null &&
+          resource.data.sellerEmail == request.auth.token.email
+        )
+      );
+    }
+
+    // NEW: fallback ownership via productId -> products/{productId}.sellerId
+    function orderBelongsToSellerByProduct() {
+      return isSignedIn() &&
+        resource.data.productId != null &&
+        exists(/databases/$(database)/documents/products/$(resource.data.productId)) &&
+        get(/databases/$(database)/documents/products/$(resource.data.productId)).data.sellerId == request.auth.uid;
+    }
+
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+      allow create: if isOwner(userId);
+      allow update: if isAdmin() || (
+        isOwner(userId) &&
+        request.resource.data.diff(resource.data).changedKeys()
+          .hasOnly([
+            "email",
+            "emailLower",
+            "mobileNumber",
+            "countryRegion",
+            "shoppingSettings",
+            "shippingAddress",
+            "paymentInfo",
+            "privacySettings",
+            "profileVisibility",
+            "legalAcknowledgement",
+            "notificationSettings",
+            "locationSettings",
+            "updatedAt"
+          ])
+      );
+      allow delete: if isAdmin();
+    }
+
+    match /products/{productId} {
+      allow read: if isSignedIn();
+      allow create: if isAdmin() || (
+        isSeller() &&
+        request.resource.data.sellerId == request.auth.uid
+      );
+      allow update, delete: if isAdmin() || (
+        isSeller() &&
+        resource.data.sellerId == request.auth.uid
+      );
+    }
+
+    match /orders/{orderId} {
+      allow create: if isSignedIn() &&
+        request.resource.data.userId == request.auth.uid;
+
+      allow read: if isSignedIn() && (
+        orderBelongsToSignedInUser() ||
+        orderBelongsToSignedInSeller() ||
+        orderBelongsToSellerByProduct() ||
+        isAdmin()
+      );
+
+      allow update: if isSignedIn() && (
+        isAdmin() ||
+        (
+          orderBelongsToSignedInUser() &&
+          request.resource.data.status == "Cancelled" &&
+          request.resource.data.diff(resource.data).changedKeys()
+            .hasOnly(["status", "updatedAt", "cancelledAt"])
+        ) ||
+        (
+          (orderBelongsToSignedInSeller() || orderBelongsToSellerByProduct()) &&
+          request.resource.data.diff(resource.data).changedKeys()
+            .hasOnly([
+              "status",
+              "updatedAt",
+              "shippedAt",
+              "deliveredAt",
+              "currentTrackingIndex",
+              "trackingPoints"
+            ])
+        )
+      );
+
+      allow delete: if isAdmin();
+    }
+
+    match /favorites/{favoriteId} {
+      allow create: if isSignedIn() &&
+        request.resource.data.userId == request.auth.uid;
+      allow read: if isSignedIn() && (
+        resource.data.userId == request.auth.uid ||
+        isAdmin()
+      );
+      allow delete: if isSignedIn() && (
+        resource.data.userId == request.auth.uid ||
+        isAdmin()
+      );
+      allow update: if isSignedIn() &&
+        resource.data.userId == request.auth.uid;
+    }
+
+    match /bags/{bagId} {
+      allow create: if isSignedIn() &&
+        request.resource.data.userId == request.auth.uid;
+      allow read, update, delete: if isSignedIn() &&
+        resource.data.userId == request.auth.uid;
+    }
+
+    match /product_comments/{commentId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() &&
+        request.resource.data.userId == request.auth.uid;
+      allow update, delete: if isSignedIn() && (
+        resource.data.userId == request.auth.uid ||
+        isAdmin()
+      );
+    }
+
+    match /product_ratings/{ratingId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() &&
+        request.resource.data.userId == request.auth.uid;
+      allow update, delete: if isSignedIn() && (
+        resource.data.userId == request.auth.uid ||
+        isAdmin()
+      );
+    }
+  }
+}
